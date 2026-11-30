@@ -1,7 +1,8 @@
 # chairlift
 
 chairlift is a formatter for ClickHouse SQL, including SQL files that contain Jinja templates,
-such as dbt-clickhouse models and [chum](https://github.com/glennib/chum) migrations.
+such as dbt-clickhouse models and migrations for [chum](https://github.com/glennib/chum),
+a ClickHouse schema migration tool.
 It is a single binary, `chl`, and a Rust library.
 
 It changes only whitespace and the case of keywords.
@@ -355,6 +356,8 @@ With `--jinja on`, chairlift reads `{{ … }}`, `{% … %}` and `{# … #}` as t
 `--jinja auto`, the default, treats files named `*.j2`
 (such as `*.sql.j2`) and `*.j2.sql` as templates, and stdin as one only if `--stdin-filename` names a template.
 A dbt model is named `*.sql`, so a dbt project needs `--jinja on`.
+A templated [chum](https://github.com/glennib/chum) migration is named `*.sql.j2` or `*.j2.sql`,
+so `--jinja auto` already reads it as a template.
 `--jinja off` reads every file as plain SQL; in plain SQL `{` is a ClickHouse token,
 so a statement holding a template tag does not parse and is kept as written.
 
