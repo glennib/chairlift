@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5](https://github.com/glennib/chairlift/compare/v0.2.4...v0.2.5) - 2026-12-03
+
+### Other
+
+- say what chum is and that its templates need no flag
+
 ## [0.2.3](https://github.com/glennib/chairlift/compare/v0.2.2...v0.2.3) - 2026-11-23
 
 ### Fixed
