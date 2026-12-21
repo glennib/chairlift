@@ -9,8 +9,9 @@
 //! The source text is made of [`WORDS`] joined by [`SPACES`]; the document
 //! adds every token of it once, in order, among random scopes and layout.
 //! Placement that a real layout takes from the input (whether a comment
-//! trails its line, how many blank lines to keep) is taken from the input
-//! here too, and every random choice consumes the same bytes whatever the
+//! trails its line, how many blank lines to keep, which tokens a render
+//! joins and so stay as written) is taken from the input here too, and
+//! every random choice consumes the same bytes whatever the
 //! text, so building a document over the printed text with the same bytes
 //! makes the same document: that is what the idempotence test relies on.
 
@@ -21,12 +22,19 @@ use super::api::doc::Doc;
 use super::api::doc::Gap;
 use super::api::doc::GroupId;
 use super::api::doc::Open;
+use super::api::doc::PrintOptions;
 use super::api::doc::TagId;
 use super::api::lexer::Mode;
 use super::api::lexer::Token;
 use super::api::lexer::TokenKind;
+use super::api::lexer::jinja;
+use super::api::lexer::jinja::TagKind;
+use super::api::lexer::jinja::WhitespaceControl;
+use super::api::lexer::tokenize;
 use super::api::split::split;
 use super::api::verify::Facts;
+use super::api::verify::rendered;
+use super::api::verify::verify;
 
 /// A source of choices: the bytes, then zeros.
 #[derive(Clone)]
@@ -207,6 +215,13 @@ pub fn document<'s>(
     shape: Shape,
 ) -> Doc<'s> {
     let mut b = Builder::new(source, tokens, mode);
+    let changed = match mode {
+        Mode::Jinja => changed_by_render(source, tokens),
+        Mode::Sql => vec![false; tokens.len()],
+    };
+    for (i, _) in changed.iter().enumerate().filter(|&(_, &c)| c) {
+        b.freeze(i);
+    }
     let solid: Vec<usize> = (0..tokens.len())
         .filter(|&i| tokens[i].kind() != TokenKind::Whitespace)
         .collect();
@@ -293,7 +308,7 @@ pub fn document<'s>(
             }
             _ => {
                 let kind = tokens[i].kind();
-                let as_comment = shape.comments && bytes.chance(200);
+                let as_comment = shape.comments && bytes.chance(200) && !changed[i];
                 blank_lines(&mut b, i);
                 match kind {
                     TokenKind::LineComment | TokenKind::BlockComment if as_comment => {
@@ -312,7 +327,9 @@ pub fn document<'s>(
                         };
                         tags.push(tag);
                     }
-                    TokenKind::BareWord if tokens[i].keyword().is_some() && bytes.chance(160) => {
+                    TokenKind::BareWord
+                        if tokens[i].keyword().is_some() && bytes.chance(160) && !changed[i] =>
+                    {
                         if matches!(tokens[i].text(source), "true" | "Nan" | "null") {
                             b.literal_word(i);
                         } else {
@@ -329,6 +346,91 @@ pub fn document<'s>(
         b.close(scope);
     }
     b.finish()
+}
+
+/// For each token of a template, whether a layout keeps it as written for
+/// how the template renders (see the invariants in `doc`'s module
+/// documentation): it freezes it and keeps its case. That is a token the
+/// render lexes otherwise, where a token of the rendered text, other than
+/// whitespace, holds it together with other tokens, holds only part of it,
+/// or is of another kind: `0x1F` is a word after `{%%}.`, and a number after
+/// the `0x1F.` that renders. With it go the whitespace or token on either
+/// side of it, and the token after it with what follows that, a pair the
+/// printer judges after the token before it as the template has it. So does
+/// everything between an expression and the token the render puts beside it
+/// across a tag, which the printer does not see as the expression's
+/// neighbour.
+pub fn changed_by_render(source: &str, tokens: &[Token]) -> Vec<bool> {
+    let (text, map) = rendered(source);
+    let to_source = |offset: usize| {
+        let (at, from) = map[map.partition_point(|&(at, _)| at <= offset) - 1];
+        from + offset - at
+    };
+    let token_at = |offset: usize| tokens.partition_point(|t| t.end() <= offset);
+    let solid = |i: usize| tokens[i].kind() != TokenKind::Whitespace;
+    let n = tokens.len();
+    // For each token of the rendered text other than whitespace, its kind
+    // and the first and last tokens of the template it lies in.
+    let spans: Vec<(TokenKind, usize, usize)> = tokenize(&text, Mode::Jinja)
+        .into_iter()
+        .filter(|t| t.kind() != TokenKind::Whitespace)
+        .map(|t| {
+            let first = token_at(to_source(t.start()));
+            (t.kind(), first, token_at(to_source(t.end() - 1)))
+        })
+        .collect();
+    let mut changed = vec![false; n];
+    let mut seen = vec![false; n];
+    for &(kind, first, last) in &spans {
+        if first != last || seen[first] || tokens[first].kind() != kind {
+            changed[first..=last].fill(true);
+        }
+        seen[first..=last].fill(true);
+    }
+    let mut out = changed.clone();
+    for i in (0..n).filter(|&i| changed[i]) {
+        out[i.saturating_sub(1)..(i + 2).min(n)].fill(true);
+        if let Some(next) = (i + 1..n).find(|&j| solid(j)) {
+            out[next..(next + 2).min(n)].fill(true);
+        }
+    }
+    let opaque = |kind| matches!(kind, TokenKind::JinjaExpr | TokenKind::Verbatim);
+    for pair in spans.windows(2) {
+        let ((a, _, last), (b, first, _)) = (pair[0], pair[1]);
+        if (opaque(a) || opaque(b)) && (last + 1..first).any(solid) {
+            out[last..=first].fill(true);
+        }
+    }
+    out
+}
+
+/// Whether the end of a line comment of the template can depend on the
+/// render: the comment holds a block or comment tag, or a `-` marker at its
+/// end or on a tag right after it strips the line break that ends it.
+/// `format` refuses most such templates, and the layout keeps the rest
+/// safe by giving the tags after the comment lines of their own, which this
+/// generator does not.
+pub fn comment_end_renders(source: &str, tokens: &[Token]) -> bool {
+    tokens.iter().enumerate().any(|(i, token)| {
+        if token.kind() != TokenKind::LineComment {
+            return false;
+        }
+        let text = token.text(source);
+        let tags: Vec<jinja::Tag> = jinja::tags(text).collect();
+        let strips_end = tags
+            .last()
+            .is_some_and(|t| t.whitespace_control(text).1 == WhitespaceControl::Strip);
+        let next = tokens[i + 1..]
+            .iter()
+            .find(|t| t.kind() != TokenKind::Whitespace);
+        let strips_after = next.is_some_and(|n| {
+            let text = n.text(source);
+            jinja::tags(text).next().is_some_and(|t| {
+                t.range.start == 0 && t.whitespace_control(text).0 == WhitespaceControl::Strip
+            })
+        });
+        tags.iter().any(|t| t.kind != TagKind::Expr) || strips_end || strips_after
+    })
 }
 
 /// Asks for the blank lines the input has before token `i`, at most one.
@@ -348,6 +450,49 @@ pub const MONOTONE: &[(Gap, Gap)] = &[
     (Gap::Line, Gap::Line),
     (Gap::Nothing, Gap::Nothing),
 ];
+
+/// The `doc` fuzz target's checks on one input. The first byte sets the
+/// line and indent widths; the rest builds a text of up to 200 words and a
+/// document over it, in each mode. Printing it must not panic, must print
+/// every token once and give an output that verifies with no whitespace at
+/// the end of a line, and a document built the same way over the output
+/// must print it back.
+pub fn check(data: &[u8]) {
+    let Some((&width, data)) = data.split_first() else {
+        return;
+    };
+    let options = PrintOptions::default()
+        .with_line_width(usize::from(width))
+        .with_indent_width(usize::from(width % 5));
+    for mode in [Mode::Sql, Mode::Jinja] {
+        let mut bytes = Bytes::new(data);
+        let n = 1 + bytes.below(200);
+        let text = source(&mut bytes, mode, n);
+        if split(&text, mode).first_error().is_some() {
+            continue;
+        }
+        let text_tokens = tokens(&text, mode);
+        if mode == Mode::Jinja && comment_end_renders(&text, &text_tokens) {
+            continue;
+        }
+        let start = bytes.clone();
+        let doc = document(&mut bytes, &text, &text_tokens, mode, Shape::ALL);
+        doc.check_tokens().expect("every token once");
+        let out = doc.print(&options);
+        if let Err(e) = verify(&text, &out, mode, &facts(&doc)) {
+            panic!("{e}\n--- source:\n{text}\n--- output:\n{out}");
+        }
+        let trailing = trailing_whitespace(&out);
+        assert!(trailing.is_empty(), "lines end in whitespace: {trailing:?}");
+        let again_tokens = tokens(&out, mode);
+        let again = document(&mut start.clone(), &out, &again_tokens, mode, Shape::ALL);
+        assert_eq!(
+            again.print(&options),
+            out,
+            "not idempotent\n--- source:\n{text}"
+        );
+    }
+}
 
 /// The facts the verifier needs about a document's output.
 pub fn facts(doc: &Doc<'_>) -> Facts {

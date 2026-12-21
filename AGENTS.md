@@ -44,6 +44,8 @@ Run `mise tasks` for the list instead of trusting a copy of it here.
 - CI runs the proptest suites with a fixed `PROPTEST_RNG_SEED`; `mise run test` and the weekly `test:random` pick new seeds,
   so a proptest failure there that your change cannot explain is probably an older bug the new inputs found.
 - The fuzz tasks need the nightly toolchain.
+  A failed fuzz job uploads its input as an artifact of the run;
+  a `doc` input replays on stable through `doc_gen::check`, as `tests/doc_properties.rs` does.
 
 ## Rules that are easy to break
 

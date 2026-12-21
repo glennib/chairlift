@@ -192,3 +192,79 @@ proptest! {
         prop_assert_eq!(again.print(&options), out);
     }
 }
+
+/// Generated documents keep as written the tokens a render lexes otherwise,
+/// and what lies beside them, as a layout does.
+#[test]
+fn tokens_a_render_lexes_otherwise_are_found() {
+    for (source, changed) in [
+        // `0x1F.` is one number once rendered, and the `0x1F` after it a
+        // number rather than a word.
+        ("0x1F{%%}. 0x1F", "0x1F{%%}. 0x1F"),
+        // `x'41'` is one string; what follows it is judged after a word.
+        ("a {%%}x'41' b c", " {%%}x'41' b "),
+        // `-- c` is a comment.
+        ("-{%%}- c\nd", "-{%%}- c\nd"),
+        // The marker strips the whitespace between the words.
+        ("select{% x -%}  select y", "select{% x -%}  select y"),
+        // At the start of the text, `.` is a number.
+        ("{%%}.\nx", "{%%}.\nx"),
+        // After the number `0x1F.`, `.5` is `.` and `5`.
+        ("0x1F{%%}..5\nb", "0x1F{%%}..5\nb"),
+        // Once rendered, `-` touches the expression.
+        ("-{% x -%} {{ y }} z", "-{% x -%} {{ y }}"),
+        ("a {% x %} b", ""),
+    ] {
+        let tokens = doc_gen::tokens(source, Mode::Jinja);
+        let found: String = doc_gen::changed_by_render(source, &tokens)
+            .iter()
+            .zip(&tokens)
+            .filter(|&(&c, _)| c)
+            .map(|(_, t)| t.text(source))
+            .collect();
+        assert_eq!(found, changed, "{source:?}");
+    }
+}
+
+/// Generated documents leave out templates where a line comment can end
+/// elsewhere once rendered.
+#[test]
+fn comments_whose_end_can_render_are_found() {
+    for (source, renders) in [
+        ("-- c\n{%- x %}\nd", true),
+        ("-- c {%%}\nd", true),
+        ("-- c {{ x -}}\nd", true),
+        ("-- c\n{% x %}\nd", false),
+        ("-- c {{ x }}\nd", false),
+    ] {
+        let tokens = doc_gen::tokens(source, Mode::Jinja);
+        assert_eq!(
+            doc_gen::comment_end_renders(source, &tokens),
+            renders,
+            "{source:?}"
+        );
+    }
+}
+
+/// Inputs the `doc` fuzz target failed on pass its checks.
+#[test]
+fn inputs_the_fuzzer_failed_on_pass() {
+    // `0x1F{%%}  . 0x1F` printed as `0x1F{%%}.0x1F`, which renders as one
+    // number.
+    doc_gen::check(&[
+        0x7b, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xaa, 0x9c, 0x61, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0x20, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0x21, 0xe3, 0x24,
+        0x24, 0xff, 0xff, 0xff, 0xfe, 0xa3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x61,
+        0x20, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0x21, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3,
+        0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0x43, 0x00, 0x47,
+    ]);
+    // In `select{% … -%}  select`, the second `select` re-cased, which the
+    // render joins to the first: `selectSELECT`.
+    doc_gen::check(&[
+        0xa8, 0xc3, 0xfe, 0x00, 0x00, 0x61, 0x20, 0xe3, 0xe3, 0xe3, 0xe3, 0xe3, 0x29, 0x29, 0x29,
+        0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29,
+        0xe3, 0xe3, 0xe3, 0x21, 0xe3, 0xff, 0x00, 0xff, 0xb1, 0xff, 0xff, 0xe3, 0xe3, 0xe3, 0x15,
+        0xe3, 0xf4,
+    ]);
+}

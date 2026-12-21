@@ -415,7 +415,8 @@ pub(crate) fn render_joins_text(text: &str) -> bool {
 ///
 /// The second value maps the result back to `text`: for each piece copied,
 /// in order, its offset in the result and in `text`.
-pub(crate) fn rendered(text: &str) -> (String, Vec<(usize, usize)>) {
+#[must_use]
+pub fn rendered(text: &str) -> (String, Vec<(usize, usize)>) {
     let mut out = String::with_capacity(text.len());
     let mut map = Vec::new();
     let mut copy = |out: &mut String, from: usize, to: usize| {
