@@ -1015,3 +1015,25 @@ Not handled:
   as any text there does.
 - A region whose last line ends in code rather than a marker, possible only with a Jinja comment marker in mid-line,
   ends its line, so a comma after it goes on a line of its own, apart from the item after it.
+
+### After M8: the December `doc` fuzz failures
+
+The weekly fuzz job failed on the `doc` target on 14 and 21 December 2026;
+its two `format` failures in November were already fixed on `main`, by the commits for a byte-order mark and a lone CR.
+Both `doc` inputs replay on stable in `tests/doc_properties.rs`.
+The first failure was the printer's: it let two tokens touch across a tag that renders nothing,
+so that the rendered text joined them into one number.
+The second was the generator's: it re-cased a word that a `-` marker joins to the word before it.
+
+A stress run of the fuzz checks on stable, from mutations of the two inputs, then found more of both kinds, all fixed:
+the printer judged a pair with a tag in it by its template text only,
+let the tags before a `.` that starts the rendered text move off the start,
+and moved the lines of verbatim text after a space it glues before the first token by a column on every print;
+the generator did not freeze what the render lexes otherwise.
+What the layout must freeze for this is now an invariant in `doc`'s module documentation, which the generator follows.
+`chl` output over the fetched corpora and the fixtures is byte-identical to before.
+A last stress run on the tip, four workers for about 14 minutes, found no failure.
+The weekly job, which fuzzes with coverage guidance, has not yet run on the fixes.
+
+Not covered: the generator leaves out templates where a line comment's end can depend on the render,
+so the fuzz target does not exercise how the layout keeps those safe.
