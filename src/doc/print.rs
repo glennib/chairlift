@@ -511,6 +511,8 @@ impl<'d, 's> Printer<'d, 's> {
             self.line_indent = indent;
             if sep == Sep::Glue && indent == 0 {
                 self.write_spaces(1);
+                // Printed again, the space is the line's indentation.
+                self.line_indent = 1;
             }
             return;
         }

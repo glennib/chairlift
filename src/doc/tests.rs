@@ -594,6 +594,22 @@ fn verbatim_text_on_the_first_line_does_not_count_a_byte_order_mark_as_indentati
 }
 
 #[test]
+fn verbatim_text_on_the_first_line_counts_a_space_glued_before_it_as_indentation() {
+    // The space before the tag keeps the rendered `.` a `Dot`; printed
+    // again, it is the first line's indentation in the source.
+    let build = |b: &mut Builder<'_>, n: &mut Next<'_>| {
+        b.token(n.t("{% x %}"));
+        let first = n.t(".");
+        n.t("a");
+        n.t("b");
+        b.verbatim(first, n.t("c"));
+    };
+    let out = print_at("{% x %} . a\n    b\n    c", Mode::Jinja, 100, build);
+    assert_eq!(out, " {% x %} . a\n     b\n     c\n");
+    assert_eq!(print_at(&out, Mode::Jinja, 100, build), out);
+}
+
+#[test]
 fn verbatim_text_after_a_kept_byte_order_mark_counts_it_as_indentation() {
     let source = "a\n\u{feff}(b\n c)";
     let out = print_at(source, Mode::Jinja, 100, |b, n| {
