@@ -16,6 +16,102 @@ pub(super) fn may_touch(
     known_to_touch(left, right) || can_touch(mode, prev_significant, left, right)
 }
 
+/// For two tokens of a template that have whitespace between them in the
+/// input, whether they may lose it once rendered as well: [`may_touch`]
+/// judges the template's text only. A block or comment tag renders nothing,
+/// so where one ends `left` or starts `right`, the token beyond it would
+/// meet text that no pair shows (`- {% if x %} -1` would render `--1`): the
+/// whitespace stays, unless the tag's `-` marker on that side strips it in
+/// every render anyway. Otherwise a token with a tag in it is judged by its
+/// rendered text, which can lex as another kind (`{% if a %}1` is a word,
+/// rendered a number that `.5` would extend).
+pub(super) fn may_touch_rendered(
+    prev_significant: Option<TokenKind>,
+    left: (TokenKind, &str),
+    right: (TokenKind, &str),
+) -> bool {
+    let tagged = |text: &str| text.contains("{%") || text.contains("{#");
+    if !tagged(left.1) && !tagged(right.1) {
+        return true;
+    }
+    let (l, r) = (rendered(left, Edge::End), rendered(right, Edge::Start));
+    match (&l, &r) {
+        (Rendered::Stripped, _) | (_, Rendered::Stripped) => true,
+        (Rendered::Hidden, _) | (_, Rendered::Hidden) => false,
+        (Rendered::Token(lk, lt), Rendered::Token(rk, rt)) => can_touch(
+            Mode::Jinja,
+            prev_significant,
+            (*lk, lt.as_ref()),
+            (*rk, rt.as_ref()),
+        ),
+    }
+}
+
+/// Whether a `-` marker on a tag that ends `left` or starts `right`, two
+/// tokens of a template, strips the whitespace between them in every render.
+pub(super) fn marker_strips(left: &str, right: &str) -> bool {
+    use crate::lexer::jinja::WhitespaceControl;
+    use crate::lexer::jinja::tags;
+    let strips = |text: &str, edge: Edge| {
+        let tag = match edge {
+            Edge::Start => tags(text).next().filter(|tag| tag.range.start == 0),
+            Edge::End => tags(text).last().filter(|tag| tag.range.end == text.len()),
+        };
+        tag.is_some_and(|tag| {
+            let (before, after) = tag.whitespace_control(text);
+            let marker = if edge == Edge::Start { before } else { after };
+            tag.closed && marker == WhitespaceControl::Strip
+        })
+    };
+    strips(left, Edge::End) || strips(right, Edge::Start)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Start,
+    End,
+}
+
+/// What a template token shows the token beside it, once rendered.
+enum Rendered<'t> {
+    /// A block or comment tag at that edge, with a `-` marker that strips
+    /// the whitespace there.
+    Stripped,
+    /// A block or comment tag at that edge, without the marker, or a
+    /// rendered text that is not one token.
+    Hidden,
+    /// One token: the kind and text the rendered text lexes as.
+    Token(TokenKind, std::borrow::Cow<'t, str>),
+}
+
+fn rendered((kind, text): (TokenKind, &str), edge: Edge) -> Rendered<'_> {
+    use crate::lexer::jinja::TagKind;
+    use crate::lexer::jinja::WhitespaceControl;
+    use crate::lexer::jinja::tags;
+    use std::borrow::Cow;
+    if !(text.contains("{%") || text.contains("{#")) {
+        return Rendered::Token(kind, Cow::Borrowed(text));
+    }
+    let at_edge = match edge {
+        Edge::Start => tags(text).next().filter(|tag| tag.range.start == 0),
+        Edge::End => tags(text).last().filter(|tag| tag.range.end == text.len()),
+    };
+    if let Some(tag) = at_edge.filter(|t| matches!(t.kind, TagKind::Block | TagKind::Comment)) {
+        let (before, after) = tag.whitespace_control(text);
+        let marker = if edge == Edge::Start { before } else { after };
+        return if tag.closed && marker == WhitespaceControl::Strip {
+            Rendered::Stripped
+        } else {
+            Rendered::Hidden
+        };
+    }
+    let (text, _) = crate::verify::rendered(text);
+    match crate::lexer::tokenize(&text, Mode::Jinja).as_slice() {
+        [token] => Rendered::Token(token.kind(), Cow::Owned(text)),
+        _ => Rendered::Hidden,
+    }
+}
+
 /// Whether the pair is one that always lexes back as the same two tokens,
 /// whatever came before it. Only fixed-text punctuation, plain words of ASCII
 /// letters, digits and `_` (no `$`, no Jinja tag) that start with a letter

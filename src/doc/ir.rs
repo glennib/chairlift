@@ -103,8 +103,8 @@ pub(super) struct Atom {
 pub(super) enum Sep {
     /// The two may touch.
     Free,
-    /// They would lex as other tokens when touching: a space goes between
-    /// them if nothing else does.
+    /// They would lex as other tokens when touching, or once rendered: a
+    /// space goes between them if nothing else does.
     Glue,
     /// They touched in the input and one of them is a Jinja expression or a
     /// raw block, which can render as anything: they touch in the output

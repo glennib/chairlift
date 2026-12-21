@@ -686,17 +686,30 @@ fn a_dot_after_tags_at_the_start_keeps_whitespace_before_it() {
         b.token(n.t("e"));
     });
     assert_eq!(out, " {% x %}.e\n");
-    // Rendered, the `.` starts the text: a number, as it must stay.
+    // Rendered, the `.` starts the text: a number, as it must stay, with
+    // no indentation before the tag.
     let out = print_at("{% x %}.e", Mode::Jinja, 100, |b, n| {
         let tag = n.t("{% x %}");
         let dot = n.t(".");
         b.freeze(tag);
         b.freeze(dot);
+        let scope = b.open_indent();
         b.block_tag(tag);
         b.token(dot);
         b.token(n.t("e"));
+        b.close(scope);
     });
     assert_eq!(out, "{% x %}.e");
+    // Rendered, the `.` starts the text after two tags that touch: a line
+    // break between them would come before it.
+    let out = print_at("{% x %}{% y -%} .e", Mode::Jinja, 100, |b, n| {
+        b.token(n.t("{% x %}"));
+        b.hard_line();
+        b.token(n.t("{% y -%}"));
+        b.token(n.t("."));
+        b.token(n.t("e"));
+    });
+    assert_eq!(out, "{% x %}{% y -%}.e");
 }
 
 #[test]
@@ -942,6 +955,29 @@ fn jinja_expressions_keep_their_spacing() {
         b.token(n.t("{{ z }}"));
     });
     assert_eq!(out, "a -{{ x }}({{ y }}), {{ z }}\n");
+}
+
+#[test]
+fn tokens_with_tags_touch_only_where_their_render_can() {
+    // Rendered without the whitespace, the tokens would meet other text, or
+    // lex as other tokens: `--1` is a comment, `0x1F.0x1F` and `1.5` are
+    // one number.
+    for (source, expected) in [
+        ("- {% x %} -1", "- {% x %} -1"),
+        ("0x1F{% x %}  . 0x1F", "0x1F{% x %} .0x1F"),
+        ("0x1F{# c #} . 5", "0x1F{# c #} .5"),
+        ("1{%- x %} .5", "1{%- x %} .5"),
+        ("{% if a %}1 .5", "{% if a %}1 .5"),
+        ("{% if a %}x . y", "{% if a %}x.y"),
+    ] {
+        let out = print_at(source, Mode::Jinja, 100, |b, n| all_tokens(b, n, false));
+        assert_eq!(out.trim_end(), expected, "{source:?}");
+    }
+    // A `-` marker strips the whitespace on its side in every render.
+    let out = print_at("- {% x -%} -1", Mode::Jinja, 100, |b, n| {
+        all_tokens(b, n, false);
+    });
+    assert_eq!(out, "- {% x -%}-1\n");
 }
 
 #[test]

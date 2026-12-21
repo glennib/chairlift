@@ -21,7 +21,9 @@ use super::ir::first_line;
 use super::ir::narrow;
 use super::print::line_comment_text;
 use super::set_bit;
+use super::touch::marker_strips;
 use super::touch::may_touch;
+use super::touch::may_touch_rendered;
 use crate::lexer::Mode;
 use crate::lexer::Token;
 use crate::lexer::TokenKind;
@@ -78,9 +80,11 @@ pub struct Builder<'s> {
     /// A bit per token: the last token of lines kept as written (see
     /// [`keep_lines`](Self::keep_lines)).
     line_ends: Vec<u64>,
-    /// The first token that renders as text is a `Dot`, after tags that
-    /// render nothing, and the rendered text has whitespace before it.
-    dot_first: bool,
+    /// How the first token starts the printed text where tags that render
+    /// nothing start a template and a `Dot` follows them (see
+    /// [`start_after_tags`]), otherwise [`Sep::Free`]; and the index of that
+    /// `Dot`.
+    start: (Sep, usize),
 }
 
 /// An open scope, to [`close`](Builder::close).
@@ -179,7 +183,7 @@ impl<'s> Builder<'s> {
             },
             any_frozen: false,
             line_ends: Vec::new(),
-            dot_first: dot_after_tags(source, tokens, mode),
+            start: start_after_tags(source, tokens, mode),
         }
     }
 
@@ -917,16 +921,29 @@ impl<'s> Builder<'s> {
         let Some(last) = self.adj.last else {
             // At the very start of a text, `.` begins a number: a `Dot` must
             // not get there, nor after tags there that render nothing, and a
-            // number that starts with `.` there must stay there.
-            return if kind == TokenKind::Dot || self.dot_first {
+            // number that starts with `.` there must stay there, as must the
+            // tags before a `.` that starts the rendered text.
+            return if kind == TokenKind::Dot || self.start.0 == Sep::Glue {
                 Sep::Glue
-            } else if tokens[index].start() == 0 && printed.starts_with('.') {
+            } else if self.start.0 == Sep::Touch
+                || (tokens[index].start() == 0 && printed.starts_with('.'))
+            {
                 Sep::Touch
             } else {
                 Sep::Free
             };
         };
         let left = tokens[last as usize];
+        if self.start.0 == Sep::Touch
+            && index <= self.start.1
+            && left.end() == tokens[index].start()
+            && !marker_strips(
+                left.text(self.doc.source),
+                tokens[index].text(self.doc.source),
+            )
+        {
+            return Sep::Touch;
+        }
         let opaque = |kind| matches!(kind, TokenKind::JinjaExpr | TokenKind::Verbatim);
         if opaque(left.kind()) || opaque(kind) {
             return if left.end() == tokens[index].start() {
@@ -941,13 +958,14 @@ impl<'s> Builder<'s> {
         match self.adj.gap {
             Between::Separated | Between::Frozen => Sep::Free,
             Between::Touching | Between::Maybe => {
+                let spaced = left.end() < tokens[index].start();
                 let left = (left.kind(), self.adj.last_text);
-                if may_touch(
-                    self.doc.mode,
-                    self.adj.sig_before_last,
-                    left,
-                    (kind, printed),
-                ) {
+                let sig = self.adj.sig_before_last;
+                if may_touch(self.doc.mode, sig, left, (kind, printed))
+                    && (self.doc.mode == Mode::Sql
+                        || !spaced
+                        || may_touch_rendered(sig, left, (kind, printed)))
+                {
                     Sep::Free
                 } else {
                     Sep::Glue
@@ -1022,20 +1040,31 @@ impl<'s> Builder<'s> {
     }
 }
 
-/// Whether the first token of a template that renders as text is a `Dot`
-/// after tags that render nothing, with whitespace before it once rendered:
-/// a `.` that starts the rendered text is a number, and one after
-/// whitespace a `Dot`, so a `Dot` must not start the printed text either.
-fn dot_after_tags(source: &str, tokens: &[Token], mode: Mode) -> bool {
-    let tags = |t: &&Token| matches!(t.kind(), TokenKind::JinjaBlock | TokenKind::JinjaComment);
-    let first = tokens.iter().find(|t| t.kind() != TokenKind::Whitespace);
-    mode == Mode::Jinja
-        && first.is_some_and(|t| tags(&t))
-        && tokens
-            .iter()
-            .find(|t| t.kind() != TokenKind::Whitespace && !tags(t))
-            .is_some_and(|t| t.kind() == TokenKind::Dot)
-        && !crate::verify::rendered(source).0.starts_with('.')
+/// How the first token of a template starts the printed text, where it is
+/// a tag that renders nothing and the first token that renders as text is
+/// a `Dot`, and the index of that `Dot`. A `.` that starts the rendered text
+/// is a number, and one after whitespace a `Dot`: where the rendered text
+/// has whitespace before it, a `Dot` must not start the printed text either
+/// ([`Sep::Glue`]), and where it starts the rendered text, nothing may go
+/// before the first tag, nor between tokens up to the `Dot` that touch in
+/// the input, unless a `-` marker strips it ([`Sep::Touch`]). Otherwise
+/// [`Sep::Free`].
+fn start_after_tags(source: &str, tokens: &[Token], mode: Mode) -> (Sep, usize) {
+    let tags = |t: &Token| matches!(t.kind(), TokenKind::JinjaBlock | TokenKind::JinjaComment);
+    let solid = |t: &&Token| t.kind() != TokenKind::Whitespace;
+    let first = tokens.iter().find(solid);
+    let text = tokens.iter().position(|t| solid(&t) && !tags(t));
+    let after_tags = mode == Mode::Jinja
+        && first.is_some_and(tags)
+        && text.is_some_and(|i| tokens[i].kind() == TokenKind::Dot);
+    let sep = if !after_tags {
+        Sep::Free
+    } else if crate::verify::rendered(source).0.starts_with('.') {
+        Sep::Touch
+    } else {
+        Sep::Glue
+    };
+    (sep, text.unwrap_or(0))
 }
 
 /// Whether the renderer strips all of `text` next to a `-` marker: whether

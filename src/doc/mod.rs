@@ -147,7 +147,12 @@
 //!   between them, so `-` `-1` prints as `- -1`, never `--1`. The layout
 //!   says "no space" (`f(`, `a,`, `t.c`, `x::T`) and the printer keeps it
 //!   safe. Next to a Jinja expression or raw block, whitespace is present
-//!   exactly where it is in the input, whatever the layout says.
+//!   exactly where it is in the input, whatever the layout says. A token
+//!   with a block or comment tag in it renders as other text, so the pair
+//!   must also touch safely as rendered; where a tag, which renders
+//!   nothing, ends one of them or starts the other, whitespace in the input
+//!   stays unless the tag's `-` marker on that side strips it, since
+//!   `- {% if x %} -1` would render `--1`.
 //! - **Blank lines.** At most two in a row, none right after `(` or right
 //!   before `)`, none at the start of the output.
 //! - **Start and end.** The output starts without a blank line, with the
@@ -202,9 +207,17 @@
 //!   count ([`Builder::newlines_before`] less one), at most two between
 //!   statements and one inside them.
 //! - Record every re-cased token for the verifier from [`Doc::recased`].
-//! - In a template, freeze the whitespace that the rendering makes part of
-//!   another token (a string or heredoc around a tag, `INSERT` data) and, in
-//!   text kept as written, what the safe cleanup keeps; whitespace with a
+//! - In a template, freeze the tokens that the rendering lexes otherwise
+//!   (joins into one, splits, or makes another kind), the whitespace or
+//!   token on either side of them, and the token after them with what
+//!   follows it; and everything between a Jinja expression and the token
+//!   that the rendering puts beside it across a tag. The printer judges a
+//!   pair by what each token renders as on its own, after the token before
+//!   it as the template has it, so it cannot see that `0x1F{% x %}` and `.`
+//!   render as the number `0x1F.`, which a `0x1F` touching it would extend.
+//!   Freeze too the whitespace that the rendering makes part of another
+//!   token (a string or heredoc around a tag, `INSERT` data) and, in text
+//!   kept as written, what the safe cleanup keeps; whitespace with a
 //!   character the renderer does not strip is frozen automatically.
 //!   Whitespace next to a `-` marker is not frozen: the renderer strips the
 //!   whole run of it in every render, so what the layout puts there renders
