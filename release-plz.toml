@@ -5,8 +5,9 @@ release_always = false
 git_release_draft = true
 
 [changelog]
-# release-plz's default groups, plus `perf`. Commits that change nothing a
-# user of the crate or the binary sees are left out of the changelog.
+# release-plz's default groups, plus `perf`. Do not `skip` any commits: a release
+# with only skipped commits gets no section in the changelog, and release-plz
+# then uses the previous version's section as its release notes.
 commit_parsers = [
   { message = "^feat", group = "added" },
   { message = "^changed", group = "changed" },
@@ -14,7 +15,6 @@ commit_parsers = [
   { message = "^fix", group = "fixed" },
   { message = "^perf", group = "performance" },
   { message = "^security", group = "security" },
-  { message = "^(test|bench|build|chore|ci|refactor|style)", skip = true },
   { message = "^.*", group = "other" },
 ]
 # A breaking change is listed whatever its type.
