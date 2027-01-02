@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/glennib/chairlift/compare/v0.2.6...v0.2.7) - 2027-01-02
+
+### Other
+
+- *(deps)* update rust crate thiserror to v2.0.32 ([#41](https://github.com/glennib/chairlift/pull/41))
+
 ## [0.2.6](https://github.com/glennib/chairlift/compare/v0.2.5...v0.2.6) - 2027-01-01
 
 ### Other
